@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-serial-port-management — UART/serial device inventory.
 //!
 //! Scans /dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, ttyXRUSB* and

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 fn main() {
     let ports = serial_port_management::scan();
     println!("serial ports: {}", ports.len());
