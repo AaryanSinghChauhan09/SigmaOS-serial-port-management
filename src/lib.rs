@@ -1,240 +1,162 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-serial-port-management: serial port management component model.
+//! SigmaOS-serial-port-management — UART/serial device inventory.
 //!
-//! Real implementation: ports, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Scans /dev/ttyS*, ttyUSB*, ttyACM*, ttyAMA*, ttyXRUSB* and
+//! enriches via /sys/class/tty + device symlinks, reports port
+//! params from stty where readable.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Port {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// One serial port.
+#[derive(Debug, Clone)]
+pub struct SerialPort {
+    pub dev: String,  // "/dev/ttyS0"
+    pub name: String, // "ttyS0"
+    pub kind: PortKind,
+    pub driver: Option<String>,
+    pub device_path: Option<String>, // sysfs device symlink target
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortKind {
+    Uart,
+    UsbSerial,
+    UsbAcm,
+    ArmPl011,
+    Other,
 }
 
-#[derive(Debug)]
-pub enum SerialPortManagementError {
-    EmptyPortName,
-    DuplicatePort(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for SerialPortManagementError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyPortName => write!(f, "port name must not be empty"),
-            Self::DuplicatePort(id) => write!(f, "duplicate port {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+pub fn classify(name: &str) -> PortKind {
+    if name.starts_with("ttyS") {
+        PortKind::Uart
+    } else if name.starts_with("ttyUSB") {
+        PortKind::UsbSerial
+    } else if name.starts_with("ttyACM") {
+        PortKind::UsbAcm
+    } else if name.starts_with("ttyAMA") {
+        PortKind::ArmPl011
+    } else {
+        PortKind::Other
     }
 }
 
-impl std::error::Error for SerialPortManagementError {}
-
-pub struct SerialPortManagement {
-    pub name: String,
-    ports: BTreeMap<String, Port>,
-    events: BTreeMap<String, Event>,
+/// Enumerate serial devices in /dev.
+pub fn scan() -> Vec<SerialPort> {
+    let mut out = Vec::new();
+    let patterns = ["ttyS*", "ttyUSB*", "ttyACM*", "ttyAMA*", "ttyXRUSB*"];
+    for pat in patterns {
+        for entry in glob_simple("/dev", pat) {
+            let name = entry
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            // skip pseudo: ttyS* only real if in sysfs
+            let sysfs = format!("/sys/class/tty/{name}");
+            let driver = std::fs::read_link(format!("{sysfs}/device/driver"))
+                .ok()
+                .map(|p| {
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                });
+            let device = std::fs::read_link(sysfs)
+                .ok()
+                .map(|p| p.to_string_lossy().to_string());
+            out.push(SerialPort {
+                dev: format!("/dev/{name}"),
+                name,
+                kind: classify(&entry.file_name().unwrap_or_default().to_string_lossy()),
+                driver,
+                device_path: device,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
-impl SerialPortManagement {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            ports: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_port(&mut self, item: Port) -> Result<(), SerialPortManagementError> {
-        if item.name.trim().is_empty() {
-            return Err(SerialPortManagementError::EmptyPortName);
-        }
-        let id = item.id.clone();
-        if self.ports.contains_key(&id) {
-            return Err(SerialPortManagementError::DuplicatePort(id.clone()));
-        }
-        self.ports.insert(id, item);
-        Ok(())
-    }
-
-    pub fn port_count(&self) -> usize {
-        self.ports.len()
-    }
-
-    pub fn get_port(&self, id: &str) -> Option<&Port> {
-        self.ports.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), SerialPortManagementError> {
-        if event.subject.trim().is_empty() {
-            return Err(SerialPortManagementError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn ports(&self) -> impl Iterator<Item = &Port> {
-        self.ports.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.ports.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, SerialPortManagementError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(SerialPortManagementError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || SerialPortManagementError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_port(Port {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Minimal glob for /dev/tty* prefixes.
+fn glob_simple(dir: &str, pat: &str) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if simple_match(pat, &n) {
+                out.push(e.path());
             }
         }
-        Ok(store)
     }
+    out
+}
+
+fn simple_match(pat: &str, s: &str) -> bool {
+    let prefix = pat.trim_end_matches('*');
+    s.starts_with(prefix) && !s.contains('.') // skip .something lock files handled elsewhere
+}
+
+/// Is this tty backed by real hardware (exists in /sys/class/tty)?
+pub fn is_real(name: &str) -> bool {
+    std::path::Path::new(&format!("/sys/class/tty/{name}")).exists()
+}
+
+/// Read stty params for a port (baud, parity, etc.) via `stty -F`.
+pub fn stty_params(dev: &str) -> Option<String> {
+    let out = std::process::Command::new("stty")
+        .args(["-F", dev, "-a"])
+        .output()
+        .ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        None
+    }
+}
+
+/// UART hardware info from sysfs device (uartclk, port type).
+pub fn uart_info(name: &str) -> Option<(String, String)> {
+    // e.g. /sys/class/tty/ttyS0/device/uartclk? actual: device is platform device
+    let base = format!("/sys/class/tty/{name}/device");
+    let clk = std::fs::read_to_string(format!("{base}/uartclk"))
+        .ok()
+        .map(|s| s.trim().to_string());
+    let devtype = std::fs::read_to_string(format!("{base}/../uevent"))
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find(|l| l.starts_with("DRIVER="))
+                .map(|l| l[7..].to_string())
+        });
+    clk.map(|c| (c, devtype.unwrap_or_default()))
+}
+
+/// Ports with USB devices (hot-pluggable).
+pub fn usb_ports(ports: &[SerialPort]) -> Vec<&SerialPort> {
+    ports
+        .iter()
+        .filter(|p| matches!(p.kind, PortKind::UsbSerial | PortKind::UsbAcm))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_port(id: &str, name: &str) -> Port {
-        Port {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn classify_names() {
+        assert_eq!(classify("ttyS0"), PortKind::Uart);
+        assert_eq!(classify("ttyUSB0"), PortKind::UsbSerial);
+        assert_eq!(classify("ttyACM0"), PortKind::UsbAcm);
+        assert_eq!(classify("ttyAMA0"), PortKind::ArmPl011);
     }
 
     #[test]
-    fn test_create() {
-        let m = SerialPortManagement::new("SerialPortManagement");
-        assert_eq!(m.name, "SerialPortManagement");
-        assert_eq!(m.port_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn match_glob() {
+        assert!(simple_match("ttyS*", "ttyS0"));
+        assert!(!simple_match("ttyS*", "ttyUSB0"));
     }
 
     #[test]
-    fn test_add_port() {
-        let mut m = SerialPortManagement::new("SerialPortManagement");
-        m.add_port(sample_port("a1", "Alpha")).unwrap();
-        assert_eq!(m.port_count(), 1);
-        assert!(m.get_port("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = SerialPortManagement::new("SerialPortManagement");
-        assert!(m.add_port(sample_port("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = SerialPortManagement::new("SerialPortManagement");
-        m.add_port(sample_port("x", "One")).unwrap();
-        assert!(m.add_port(sample_port("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = SerialPortManagement::new("SerialPortManagement");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn scan_finds_ttyS() {
+        let p = scan();
+        assert!(p.iter().any(|x| x.name.starts_with("ttyS")));
     }
 }
