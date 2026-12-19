@@ -1,6 +1,6 @@
 ---
 name: sigmaos-serial-port-management-maintenance
-description: Maintain SigmaOS-serial-port-management (system): Serial Port Management
+description: "Maintain SigmaOS-serial-port-management (system): Serial Port Management"
 ---
 
 # SigmaOS-serial-port-management Maintenance & Parity Skill
