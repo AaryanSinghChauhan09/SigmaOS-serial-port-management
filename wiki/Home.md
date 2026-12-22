@@ -1,10 +1,10 @@
 # SigmaOS-serial-port-management
 
-Serial Port Management
+UART/serial device inventory.
 
 ## Overview
 
-`SigmaOS-serial-port-management` — Serial Port Management. It follows the fleet-wide
+`SigmaOS-serial-port-management` — UART/serial device inventory.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

@@ -3,7 +3,7 @@ name = "SigmaOS-serial-port-management"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Serial Port Management"
+description = "UART/serial device inventory."
 upstream = []
 
 [contract]

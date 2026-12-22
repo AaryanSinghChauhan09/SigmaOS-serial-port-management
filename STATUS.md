@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Serial Port Management
+- **Description:** UART/serial device inventory.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-serial-port-management` · Version `0.1.0` · Kind `printing` · Category `Printing`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

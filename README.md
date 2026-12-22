@@ -1,6 +1,6 @@
 # SigmaOS-serial-port-management
 
-- **Description:** Serial Port Management
+- **Description:** UART/serial device inventory.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~187 non-empty LOC
 - **Tests:** `tests/` present

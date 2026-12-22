@@ -1,6 +1,6 @@
 # SigmaOS-serial-port-management Component Wiki
 
-Serial Port Management
+UART/serial device inventory.
 
 ## Component contract
 
