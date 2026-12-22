@@ -4,7 +4,7 @@ Serial Port Management
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-serial-port-management`
 - **Maturity:** Implemented
 - **Language:** rust
 
